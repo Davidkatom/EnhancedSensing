@@ -15,6 +15,23 @@ with central-spin Pauli operators ``X = sigma_x``, ``Z = sigma_z`` and
 collective-bath operators ``S_i = 2 * jmat(N / 2, i)``.  The initial state is
 ``|psi(0)> = |0>_central (x) |+>^N_bath``.
 
+Rotating frame
+--------------
+``--reference-frame rotating`` removes the bath drive using
+``|psi_rot(t)> = exp(+i * omega * tau * S_x) |psi_lab(t)>``, where
+``tau = t - t_min`` (the solver initializes the state at the first sample).
+Because ``[S_x, S_z] = -2i S_y``, the Hamiltonian in this frame is
+
+    H_rot(t) = Omega * sigma_x
+               + J * sigma_z * (S_z cos(2 omega tau) + S_y sin(2 omega tau)).
+
+The factor of TWO belongs in the trigonometric arguments for this project's
+Pauli-sum convention.  The plus sign follows from the above state transform.
+The lab evolution is solved once and transformed exactly at each sample,
+including the J +/- dJ runs and dissipative density matrices.  Only the bath
+rotates: the central Bloch vector, purities, weights and J-QFI are invariant.
+The interactive viewer can switch either export between lab and rotating frames.
+
 The Majorana representation and mixed states
 -------------------------------------------
 A *pure* spin-``S`` state ``|chi> = sum_m c_m |S, m>`` is represented by the
@@ -110,6 +127,10 @@ Stronger coupling and more bath spins, still exporting data for the viewer::
 
     python Majorana_visualizer.py --J 2 --N 16
 
+Start in the bath's rotating frame (also available in the viewer's frame menu)::
+
+    python Majorana_visualizer.py --reference-frame rotating
+
 Prepare for the default t=5, then run three sense/decode echo cycles with a
 perfect decoder (``J0 = J``)::
 
@@ -184,9 +205,11 @@ class SimulationConfig:
 
     # --- Hamiltonian: H = Omega*sigma_x + J*sigma_z*S_z + omega*S_x ---
     N: int = 15
-    Omega: float = 2.2 # central-spin drive, coefficient of X = sigma_x
-    omega: float = 1.0  # collective-bath drive, coefficient of S_x
+    Omega: float = 0 # central-spin drive, coefficient of X = sigma_x
+    omega: float = 1.1  # collective-bath drive, coefficient of S_x
     J: float = 1.0 # central-bath coupling, coefficient of Z * S_z
+    # Remove omega*S_x from the displayed state with exp(+i*omega*tau*S_x).
+    reference_frame: str = "lab"  # "lab" or "rotating"; tau = t - t_min
     # --- Optional Markovian dissipation on the central spin ---
     # gamma weights a sqrt(gamma) * sigma_z dephasing collapse operator and
     # beta a sqrt(beta) * sigma_x relaxation one, matching crb_core's
@@ -196,7 +219,7 @@ class SimulationConfig:
 
     # --- Initial product state |psi0> = R(theta_c, phi_c) (x) coherent_bath ---
     # Defaults reproduce |0>_central (x) |+>^N_bath.
-    central_theta_rad: float =  np.pi/2 # 0 -> |0>
+    central_theta_rad: float =  0.0 # 0 -> |0>
     central_phi_rad: float = 0.0
     bath_theta_rad: float =0  # pi/2, phi 0 -> |+>^N (the +x state)
     bath_phi_rad: float = 0.0
@@ -311,6 +334,8 @@ def validate_config(cfg: SimulationConfig) -> None:
     """Reject configurations that cannot produce a meaningful animation."""
     if cfg.N < 1:
         raise ValueError("N must be a positive integer")
+    if cfg.reference_frame not in {"lab", "rotating"}:
+        raise ValueError("reference_frame must be 'lab' or 'rotating'")
     finite_values = (
         cfg.Omega,
         cfg.omega,
@@ -435,6 +460,11 @@ def evolve_states(
     ``J`` overrides ``cfg.J`` for the interaction strength, leaving every other
     knob untouched; this drives the ``J +/- dJ`` re-evolutions used to estimate
     the dJ star-motion arrows and the SLD by symmetric finite difference.
+
+    In the rotating frame, transform the lab solution with the bath-local
+    unitary exp(+i*omega*(t-times[0])*S_x).  This is exactly equivalent to solving
+    H_rot = Omega*X + J*Z*(S_z*cos(2*omega*tau) + S_y*sin(2*omega*tau)).
+    Central-spin collapse operators commute with this frame transformation.
     """
     hamiltonian = build_hamiltonian(
         Omega_0=cfg.Omega,
@@ -451,7 +481,32 @@ def evolve_states(
         )
     else:
         result = qt.sesolve(hamiltonian, initial_state, times, options=options)
+    if cfg.reference_frame == "rotating":
+        return _rotating_frame_states(cfg, times, result.states)
     return result.states
+
+
+def _rotating_frame_states(
+    cfg: SimulationConfig,
+    times: np.ndarray,
+    states: list[qt.Qobj],
+) -> list[qt.Qobj]:
+    """Apply the same J-independent bath rotation to kets or density matrices."""
+    # Diagonalize once; each subsequent rotation needs only new scalar phases.
+    sx = (2.0 * qt.jmat(cfg.N / 2.0, "x")).full()
+    eigenvalues, eigenvectors = np.linalg.eigh(sx)
+    rotated = []
+    for time, state in zip(times, states):
+        phases = np.exp(1j * cfg.omega * (time - times[0]) * eigenvalues)
+        bath_rotation = qt.Qobj(
+            (eigenvectors * phases) @ eigenvectors.conj().T,
+            dims=[[cfg.N + 1], [cfg.N + 1]],
+        )
+        rotation = qt.tensor(qt.qeye(2), bath_rotation)
+        rotated.append(
+            rotation * state if state.isket else rotation * state * rotation.dag()
+        )
+    return rotated
 
 
 # ---------------------------------------------------------------------------
@@ -758,8 +813,17 @@ def _arrow_display_scale(
 
 def _hamiltonian_title(cfg: SimulationConfig) -> str:
     """Return a LaTeX banner describing the Hamiltonian and its parameters."""
+    if cfg.reference_frame == "rotating":
+        phase = "t" if cfg.t_min == 0.0 else r"\tau"
+        origin = "" if cfg.t_min == 0.0 else rf", $\tau=t-{cfg.t_min:g}$"
+        return (
+            r"Rotating frame: $H_{\rm rot}=\Omega\,\sigma_x+J\,\sigma_z"
+            rf"[S_z\cos(2\omega {phase})+S_y\sin(2\omega {phase})]$   "
+            rf"$N={cfg.N}$, $\Omega={cfg.Omega:g}$, $\omega={cfg.omega:g}$, "
+            rf"$J={cfg.J:g}${origin}"
+        )
     return (
-        r"$H=\Omega\,\sigma_x+J\,\sigma_z S_z+\omega\,S_x$   "
+        r"Lab frame: $H=\Omega\,\sigma_x+J\,\sigma_z S_z+\omega\,S_x$   "
         rf"$N={cfg.N}$, $\Omega={cfg.Omega:g}$, $\omega={cfg.omega:g}$, "
         rf"$J={cfg.J:g}$"
     )
@@ -1047,6 +1111,7 @@ def _parameter_tag(cfg: SimulationConfig) -> str:
         f"_om{_format_number(cfg.omega)}"
         f"_J{_format_number(cfg.J)}"
         f"_t{_format_number(cfg.t_max)}_n{cfg.n_steps}"
+        + ("_rotating" if cfg.reference_frame == "rotating" else "")
     )
 
 
@@ -1108,7 +1173,15 @@ def export_star_data(
         "schema": "majorana-visualizer/1",
         "saved_at_utc": datetime.now(timezone.utc).isoformat(),
         "source_script": str(Path(__file__).resolve()),
-        "hamiltonian": "H = Omega*sigma_x + J*sigma_z*S_z + omega*S_x",
+        "hamiltonian": (
+            "H_rot = Omega*sigma_x + J*sigma_z*"
+            "(S_z*cos(2*omega*tau) + S_y*sin(2*omega*tau)); tau = t - t_min"
+            if cfg.reference_frame == "rotating"
+            else "H = Omega*sigma_x + J*sigma_z*S_z + omega*S_x"
+        ),
+        "reference_frame": cfg.reference_frame,
+        "frame_time_origin": float(times[0]),
+        "bath_rotation_angular_frequency": 2.0 * cfg.omega,
         "config": _metadata_value(cfg),
         "n_frames": int(len(times)),
         "n_stars": int(trajectory.n_stars),
@@ -1226,7 +1299,12 @@ def parse_config(argv: list[str] | None = None) -> SimulationConfig:
     for field in fields(defaults):
         default = getattr(defaults, field.name)
         flag = "--" + field.name.replace("_", "-")
-        if isinstance(default, bool):
+        if field.name == "reference_frame":
+            parser.add_argument(
+                flag, choices=("lab", "rotating"), default=default,
+                help="bath reference frame; rotating removes omega*S_x (angle 2*omega*tau)",
+            )
+        elif isinstance(default, bool):
             parser.add_argument(
                 flag,
                 dest=field.name,

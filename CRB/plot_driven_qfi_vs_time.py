@@ -34,14 +34,14 @@ except ModuleNotFoundError:  # Allow: python CRB/plot_driven_qfi_vs_time.py
 @dataclass(frozen=True)
 class SimulationConfig:
     N: int = 15
-    Omega: float = 3.0
+    Omega: float = 2.5
     omega: float = 1
 
     J_nominal: float = 1.0
     dJ: float = 1e-3
 
     t_min: float = 0.0
-    t_max: float = 40.0
+    t_max: float = 6.0
     n_steps: int = 401
 
     gamma: float = 0.0

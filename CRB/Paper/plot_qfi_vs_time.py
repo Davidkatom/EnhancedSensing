@@ -55,7 +55,7 @@ class SimulationConfig:
     gamma: float = 0.0  # L = sqrt(gamma) * sigma_z on the central spin.
 
     t_min: float = 0.0
-    t_max: float = 1.0
+    t_max: float = 6.0
     n_steps: int = 401
 
     central_theta_rad: float = np.pi / 2.0

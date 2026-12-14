@@ -43,6 +43,10 @@
   #readout .k { color: var(--muted); }
   #readout .v { font-variant-numeric: tabular-nums; }
   #readout b { color: #fff; }
+  #referenceFrame {
+    background: #1b2430; color: var(--text); border: 1px solid var(--border);
+    border-radius: 5px; padding: 2px 5px; font: inherit; cursor: pointer;
+  }
 
   /* --- Legend (top-right) --- */
   #legend {
@@ -107,6 +111,12 @@
 </div>
 
 <div id="readout" class="hidden">
+  <label class="row" for="referenceFrame"><span class="k">view</span>
+    <select id="referenceFrame" title="Bath frame: rotating removes the bath drive at angular frequency 2ω">
+      <option value="lab">Lab frame</option>
+      <option value="rotating">Rotating frame</option>
+    </select>
+  </label>
   <div class="row"><span class="k">time&nbsp;t</span><span class="v" id="r-t">—</span></div>
   <div class="row"><span class="k">frame</span><span class="v" id="r-frame">—</span></div>
   <div class="row"><span class="k">Tr(ρ<sub>c</sub>²)</span><span class="v" id="r-cp">—</span></div>
@@ -144,7 +154,8 @@
     <h1>Majorana Constellation Viewer</h1>
     <p>Drag &amp; drop a star-trajectory <code>.json</code> file anywhere on this page.</p>
     <p>Generate one with:<br><code>python Majorana_visualizer.py</code><br>
-       (it writes <code>CRB/graphs/majorana_stars__*.json</code>)</p>
+       (it prints the saved JSON path)</p>
+    <p>Switch between lab and rotating frames with the view menu after loading.</p>
     <button id="pick">Choose a file…</button>
     <div id="err"></div>
     <p style="font-size:12px;margin-top:16px;opacity:.8">Orbit with the mouse, scroll to zoom, scrub or play through interrogation time.</p>
@@ -179,6 +190,7 @@
   const showCentralChk = document.getElementById("showCentral");
   const showArrowsChk = document.getElementById("showArrows");
   const showSLDChk = document.getElementById("showSLD");
+  const referenceFrameSelect = document.getElementById("referenceFrame");
 
   // -----------------------------------------------------------------------
   // View / playback state
@@ -192,6 +204,10 @@
     playing: false,
     speed: 1.0,
     showCentral: true,
+    referenceFrame: "lab",
+    dataReferenceFrame: "lab",
+    frameTimeOrigin: 0,
+    bathAngularFrequency: 0,
     dragging: false,
     lastX: 0, lastY: 0,
     // Per-dataset appearance pulled from the exported config (with fallbacks).
@@ -397,8 +413,21 @@
   // -----------------------------------------------------------------------
   // Sphere renderers
   // -----------------------------------------------------------------------
+  function bathFrameRotation() {
+    // |psi_rot> = exp(+i*omega*tau*Sx)|psi_lab>: active rotation by -2*omega*tau.
+    // Transform stars, J-derivative vectors and SLD constellations together;
+    // the central Bloch vector and scalar readouts are frame invariant.
+    const target = state.referenceFrame === "rotating" ? 1 : 0;
+    const source = state.dataReferenceFrame === "rotating" ? 1 : 0;
+    const angle = -(target - source) * state.bathAngularFrequency
+      * (state.data.times[state.frame] - state.frameTimeOrigin);
+    const c = Math.cos(angle), s = Math.sin(angle);
+    return v => [v[0], c * v[1] - s * v[2], s * v[1] + c * v[2]];
+  }
+
   function drawConstellation(cx, cy, R, basis) {
     const d = state.data, f = state.frame;
+    const rotate = bathFrameRotation();
     const frameStars = d.stars[f];       // [component][star][xyz]
     const frameW = d.weights[f];         // [component]
     const vels = (state.hasDJ && state.showArrows && d.star_velocities)
@@ -420,11 +449,11 @@
       const baseR = R * 0.055 * (0.45 + 0.55 * Math.min(w, 1));
       const arrowsHere = vels && c < state.arrowNComp;
       for (let si = 0; si < frameStars[c].length; si++) {
-        const s = frameStars[c][si];
+        const s = rotate(frameStars[c][si]);
         const p = project(s, basis, cx, cy, R);
         let arrowEnd = null;
         if (arrowsHere) {
-          const v = vels[c][si];
+          const v = rotate(vels[c][si]);
           let vx = v[0] * state.arrowScale, vy = v[1] * state.arrowScale, vz = v[2] * state.arrowScale;
           let vlen = Math.hypot(vx, vy, vz);
           if (vlen > 1e-4) {
@@ -442,7 +471,7 @@
         const wAlpha = 0.30 + 0.65 * clamp(share, 0, 1);
         const baseR = R * 0.046 * (0.55 + 0.45 * Math.min(share, 1));
         for (const s of sldStars[c]) {
-          const p = project(s, basis, cx, cy, R);
+          const p = project(rotate(s), basis, cx, cy, R);
           items.push({ kind: "sld", p, color: state.sldColor, baseR, wAlpha, front: p.depth > 0 });
         }
       }
@@ -458,7 +487,7 @@
     drawAxes(basis, cx, cy, R, true);
     drawMarkers(items, true, R);
     ctx.globalAlpha = 1;
-    label(cx, cy + R + 26, "collective bath — Majorana stars");
+    label(cx, cy + R + 26, "collective bath — " + state.referenceFrame + " frame");
   }
 
   function drawMarkers(items, front, R) {
@@ -571,6 +600,21 @@
   // -----------------------------------------------------------------------
   // UI sync
   // -----------------------------------------------------------------------
+  function syncReferenceFrameUI() {
+    referenceFrameSelect.value = state.referenceFrame;
+    const rotating = state.referenceFrame === "rotating";
+    const phase = state.frameTimeOrigin === 0 ? "t" : "τ";
+    setText("b-title", rotating
+      ? "Rotating frame: H = Ω·σx + J·σz·[Sz cos(2ω" + phase + ") + Sy sin(2ω" + phase + ")]"
+      : "Lab frame: H = Ω·σx + J·σz·Sz + ω·Sx");
+    let params = paramLine(state.data.config || {}, state.data);
+    if (rotating) {
+      params += "   ·   Sᵢ = 2jᵢ";
+      if (state.frameTimeOrigin !== 0) params += "   ·   τ = t − " + num(state.frameTimeOrigin);
+    }
+    setText("b-params", params);
+  }
+
   function syncFrameUI() {
     const d = state.data; if (!d) return;
     const f = state.frame;
@@ -593,6 +637,11 @@
     d.n_frames = d.n_frames || d.times.length;
     const cfg = d.config || {};
     state.data = d;
+    // Files exported before frame selection was introduced contain lab data.
+    state.dataReferenceFrame = d.reference_frame || cfg.reference_frame || "lab";
+    state.referenceFrame = state.dataReferenceFrame;
+    state.frameTimeOrigin = d.frame_time_origin ?? d.times[0];
+    state.bathAngularFrequency = d.bath_rotation_angular_frequency ?? (2 * (cfg.omega || 0));
     state.frame = 0; state.frameFloat = 0; state.playing = true;
     state.goldColor = cfg.majorana_star_color || "#f5c518";
     state.blueColor = cfg.majorana_subdominant_color || "#2f8fd6";
@@ -616,9 +665,7 @@
     state.showSLD = hasSLD && showSLDChk.checked;
 
     // Banner + legend + readout.
-    document.getElementById("b-title").textContent =
-      "H = Ω·σx + J·σz·Sz + ω·Sx    (Majorana stellar representation)";
-    document.getElementById("b-params").textContent = paramLine(cfg, d);
+    syncReferenceFrameUI();
     document.getElementById("lg-gold").style.background = state.goldColor;
     document.getElementById("lg-blue").style.background = state.blueColor;
     document.getElementById("lg-red").style.background = state.trailColor;
@@ -752,10 +799,15 @@
   showCentralChk.addEventListener("change", () => { state.showCentral = showCentralChk.checked; });
   showArrowsChk.addEventListener("change", () => { state.showArrows = !showArrowsChk.disabled && showArrowsChk.checked; });
   showSLDChk.addEventListener("change", () => { state.showSLD = !showSLDChk.disabled && showSLDChk.checked; });
+  referenceFrameSelect.addEventListener("change", () => {
+    state.referenceFrame = referenceFrameSelect.value;
+    syncReferenceFrameUI();
+  });
   document.getElementById("btn-reset").addEventListener("click", () => Object.assign(view, DEFAULT_VIEW));
 
   window.addEventListener("keydown", e => {
     if (!state.data) return;
+    if (e.target instanceof HTMLElement && e.target.matches("select, input, button")) return;
     if (e.code === "Space") { e.preventDefault(); setPlaying(!state.playing); }
     else if (e.code === "ArrowRight") { step(1); }
     else if (e.code === "ArrowLeft") { step(-1); }
@@ -794,6 +846,7 @@
         frame: state.frame,
         nFrames: state.data ? state.data.n_frames : 0,
         playing: state.playing,
+        referenceFrame: state.referenceFrame,
         view: { az: view.az, el: view.el, zoom: view.zoom },
       };
     },

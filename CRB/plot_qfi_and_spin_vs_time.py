@@ -66,7 +66,7 @@ class SimulationConfig:
 
 
     t_min: float = 0.0
-    t_max: float = 1
+    t_max: float = 3
     n_steps: int = 401
 
     central_theta_rad: float = np.pi / 2.0
@@ -685,13 +685,18 @@ def plot_trajectories(
     ramsey_central_expectations: dict[str, np.ndarray],
     cfg: SimulationConfig,
 ) -> PlotRecord:
-    """Plot driven trajectories beside the naive Ramsey comparison."""
+    """Plot driven trajectories beside the naive Ramsey comparison.
+
+    The driven column shows the QFI three ways (``F_Q``, ``F_Q/t`` and
+    ``F_Q/4t^2``) above the classical Fisher information.  The driven spin
+    expectations and fits are not drawn, but stay in the saved plot record.
+    """
     figure = plt.figure(figsize=(cfg.figure_width_in, cfg.figure_height_in))
     grid = figure.add_gridspec(4, 2, hspace=0.08, wspace=0.28)
-    rate_axis = figure.add_subplot(grid[0, 0])
-    classical_axis = figure.add_subplot(grid[1, 0], sharex=rate_axis)
-    spin_axis = figure.add_subplot(grid[2, 0], sharex=rate_axis)
-    central_axis = figure.add_subplot(grid[3, 0], sharex=rate_axis)
+    qfi_axis = figure.add_subplot(grid[0, 0])
+    rate_axis = figure.add_subplot(grid[1, 0], sharex=qfi_axis)
+    quadratic_axis = figure.add_subplot(grid[2, 0], sharex=qfi_axis)
+    classical_axis = figure.add_subplot(grid[3, 0], sharex=qfi_axis)
     ramsey_information_axis = figure.add_subplot(grid[:2, 1])
     ramsey_spin_axis = figure.add_subplot(
         grid[2, 1],
@@ -702,33 +707,50 @@ def plot_trajectories(
         sharex=ramsey_information_axis,
     )
 
+    def divided(values: np.ndarray, denominator: np.ndarray) -> np.ndarray:
+        # Every Fisher information vanishes at t = 0, so these ratios are 0/0
+        # there: leave that point blank (NaN) rather than guess the limit.
+        return np.divide(
+            values,
+            denominator,
+            out=np.full_like(values, np.nan),
+            where=times > 0.0,
+        )
+
     subsystem_labels = {
         "global": r"$F_Q^{\mathrm{global}}$",
         "bath": r"$F_Q^{\mathrm{bath}}$",
         "central": r"$F_Q^{\mathrm{central}}$",
     }
     for subsystem, label in subsystem_labels.items():
-        qfi_per_time = np.divide(
-            qfi[subsystem],
-            times,
-            out=np.full_like(qfi[subsystem], np.nan),
-            where=times > 0.0,
-        )
+        values = qfi[subsystem]
+        qfi_axis.plot(times, values, linewidth=2.0, label=label)
         rate_axis.plot(
             times,
-            qfi_per_time,
+            divided(values, times),
             linewidth=2.0,
             label=rf"{label[:-1]}/t$",
         )
+        quadratic_axis.plot(
+            times,
+            divided(values, 4.0 * times**2),
+            linewidth=2.0,
+            label=rf"{label[:-1]}/4t^2$",
+        )
 
-    rate_axis.set_title(
+    qfi_axis.set_title(
         rf"Driven: $\Omega={cfg.Omega:g}$, $\omega={cfg.omega:g}$, "
         rf"$\theta_c={cfg.central_theta_rad:.3g}$, "
         rf"$\theta_b={cfg.bath_theta_rad:.3g}$"
     )
-    rate_axis.set_ylabel(r"QFI rate $F_Q(t)/t$")
-    rate_axis.grid(True, linestyle=":", alpha=0.8)
-    rate_axis.legend()
+    for axis, ylabel in (
+        (qfi_axis, r"QFI $F_Q(t)$"),
+        (rate_axis, r"QFI rate $F_Q(t)/t$"),
+        (quadratic_axis, r"$F_Q(t)/4t^2$"),
+    ):
+        axis.set_ylabel(ylabel)
+        axis.grid(True, linestyle=":", alpha=0.8)
+        axis.legend()
 
     classical_axis.plot(
         times,
@@ -757,83 +779,26 @@ def plot_trajectories(
             " (separate runs)"
         ),
     )
+    classical_axis.set_xlabel(r"Interrogation time $t$")
     classical_axis.set_ylabel("Classical Fisher information")
     classical_axis.grid(True, linestyle=":", alpha=0.8)
     classical_axis.legend()
 
-    spin_axis.plot(
-        times,
-        spin_expectations["Sx"],
-        linewidth=1.8,
-        label=r"$\langle S_x\rangle$",
-    )
-    sy_line = spin_axis.plot(
-        times,
-        spin_expectations["Sy"],
-        linewidth=1.8,
-        label=r"$\langle S_y\rangle$",
-    )[0]
-    sz_line = spin_axis.plot(
-        times,
-        spin_expectations["Sz"],
-        linewidth=1.8,
-        label=r"$\langle S_z\rangle$",
-    )[0]
-    for component, function_name, color in (
-        ("Sz", "cos", sz_line.get_color()),
-        ("Sy", "sin", sy_line.get_color()),
-    ):
-        fit = spin_fits[component]
-        spin_axis.plot(
-            times,
-            fit.values,
-            color=color,
-            linestyle="--",
-            linewidth=2.0,
-            label=(
-                rf"Fit: ${fit.amplitude:.3g}\{function_name}"
-                rf"({fit.angular_frequency:.3g}t)$"
-            ),
-        )
-    spin_axis.set_ylabel("Collective-bath spin expectation")
-    spin_axis.grid(True, linestyle=":", alpha=0.8)
-    spin_axis.legend()
-
-    for name, values in central_expectations.items():
-        central_axis.plot(
-            times,
-            values,
-            linewidth=1.8,
-            label=rf"$\langle {name}\rangle$",
-        )
-    central_axis.set_xlabel(r"Interrogation time $t$")
-    central_axis.set_ylabel("Central-spin expectation")
-    central_axis.grid(True, linestyle=":", alpha=0.8)
-    central_axis.legend()
-
-    def per_time(values: np.ndarray) -> np.ndarray:
-        return np.divide(
-            values,
-            times,
-            out=np.full_like(values, np.nan),
-            where=times > 0.0,
-        )
-
     ramsey_information_axis.plot(
         times,
-        per_time(ramsey_qfi["bath"]),
+        divided(ramsey_qfi["bath"], times),
         linewidth=2.0,
         label=r"$F_Q^{\mathrm{bath}}/t$",
     )
     ramsey_information_axis.plot(
         times,
-        per_time(ramsey_classical_fisher["Sx"]),
+        divided(ramsey_classical_fisher["Sx"], times),
         linewidth=2.0,
         label=r"$F_C[\langle S_x\rangle]/t$",
     )
     ramsey_information_axis.plot(
         times,
-        per_time(ramsey_classical_fisher["Sy"]),
+        divided(ramsey_classical_fisher["Sy"], times),
         linewidth=2.0,
         label=r"$F_C[\langle S_y\rangle]/t$",
     )
@@ -874,7 +839,7 @@ def plot_trajectories(
     ramsey_central_axis.grid(True, linestyle=":", alpha=0.8)
     ramsey_central_axis.legend()
 
-    for axis in (rate_axis, classical_axis, spin_axis):
+    for axis in (qfi_axis, rate_axis, quadratic_axis):
         axis.tick_params(labelbottom=False)
     for axis in (ramsey_information_axis, ramsey_spin_axis):
         axis.tick_params(labelbottom=False)
@@ -884,7 +849,8 @@ def plot_trajectories(
     figure.subplots_adjust(top=0.93, bottom=0.07, left=0.07, right=0.98)
 
     path = output_path(cfg)
-    # Every panel trace becomes its own explorer series, prefixed by the
+    # Every computed trajectory becomes its own explorer series (the driven
+    # spin expectations too, though they are no longer drawn), prefixed by the
     # protocol it belongs to so the driven and Ramsey runs stay distinguishable.
     data = {}
     for prefix, curves in (
