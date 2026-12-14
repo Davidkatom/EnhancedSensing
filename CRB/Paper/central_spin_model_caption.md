@@ -1,0 +1,1 @@
+**Figure 1. Driven central-spin model.** The central spin $c$ couples uniformly to a bath of spins through Ising couplings $J$, represented by the connecting lines. Bath spins are polarized upward, along $+z$. Circular arrows denote transverse driving of the central spin with amplitude $\Omega$ and of each bath spin with amplitude $\omega$. Spatial positions are schematic.
